@@ -14,5 +14,5 @@ RUN uv export --locked --no-dev --no-emit-project --output-file requirements.txt
 
 FROM lambda-base
 COPY --from=dependencies ${LAMBDA_TASK_ROOT}/ ${LAMBDA_TASK_ROOT}/
-COPY main.py ${LAMBDA_TASK_ROOT}/
+COPY main.py reply_stream.py ${LAMBDA_TASK_ROOT}/
 CMD ["main.lambda_handler"]

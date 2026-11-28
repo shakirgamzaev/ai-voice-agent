@@ -12,6 +12,7 @@ dependencies = [
     "boto3[crt]>=1.44.12",
     "fastapi[standard]>=0.163.2",
     "psycopg[binary]>=3.3.9",
+    "redis>=8.2.0",
     "sqlmodel>=0.0.50",
 ]
 

@@ -1,15 +1,13 @@
 <script lang="ts">
-	import NavButton from "#lib/uiComponents/NavButton.svelte";
-
-
+	import NavButton from '#lib/uiComponents/NavButton.svelte';
+	import WidgetHeader from '#lib/uiComponents/WidgetHeader.svelte';
+	import type { PageProps } from './$types';
+	let { data }: PageProps = $props();
 </script>
 
 <main>
-    <header class="flex flex-col items-start bg-linear-to-b from-[#508dff] to-[#2563eb] p-4 py-7 text-white gap-4">
-        <h1 class="text-4xl">Hi there!</h1>
-        <h3 class="">How can we help you today?</h3>
-    </header>
-    <section class="grid grid-cols-[1fr] p-4">
-        <NavButton url="/chats"></NavButton>
-    </section>
+	<WidgetHeader title={`Hi, ${data.customer.name}!`} subtitle="How can we help you today?" />
+	<section class="grid grid-cols-[1fr] p-4">
+		<NavButton url="/chats" organizationId={data.customer.organization_id}></NavButton>
+	</section>
 </main>

@@ -1,16 +1,19 @@
+from asyncio import timeout
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from os import getenv
 from typing import Annotated
 from uuid import UUID
-
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+import json
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from psycopg.errors import ForeignKeyViolation
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
+from redis.asyncio import Redis
 
 from sqlalchemy import func
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, create_engine, select
 from models.ApplicationModels.MessagesIn import (
     CustomerUserIn,
@@ -21,12 +24,14 @@ from models.ApplicationModels.MessagesIn import (
 from models.db.customer_session import CustomerSession
 from models.db.customer_user import CustomerUser
 from models.db.thread import Thread
+from models.db.message import Message
 from utils.customer_session import (
     CUSTOMER_SESSION_COOKIE,
     require_thread_session,
     set_customer_session_cookie,
 )
 from utils.database import get_session
+from utils.message_response_stream import RedisEntryId, authenticate_message_response_stream_access
 import boto3
 
 
@@ -43,12 +48,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     database_url = getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("Set DATABASE_URL before starting FastAPI.")
+    redis_url = getenv("REDIS_URL")
+    if not redis_url:
+        raise RuntimeError("Set REDIS_URL before starting FastAPI.")
 
     engine = create_engine(database_url, pool_pre_ping=True, connect_args={"connect_timeout": 8})
     try:
         await run_in_threadpool(check_database_connection, engine)
-        app.state.engine = engine
-        yield
+        async with Redis.from_url(redis_url, decode_responses=True) as redis_client:
+            async with timeout(5):
+                await redis_client.ping()
+            app.state.engine = engine
+            app.state.redis = redis_client
+            yield
     finally:
         await run_in_threadpool(engine.dispose)
 
@@ -63,25 +75,123 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/customer-session")
+def get_customer_session(
+    organization_id: Annotated[str, Query(min_length=1)],
+    response: Response,
+    session: Annotated[Session, Depends(get_session)],
+    session_cookie: Annotated[str | None, Cookie(alias=CUSTOMER_SESSION_COOKIE)] = None,
+) -> CustomerUserResponse:
+    headers = {"Cache-Control": "no-store"}
+    unauthorized = HTTPException(
+        status.HTTP_401_UNAUTHORIZED, "Valid customer session required", headers=headers
+    )
+    if not session_cookie:
+        raise unauthorized
+
+    statement = (
+        select(CustomerUser, Thread.id)
+        .join(CustomerSession, col(CustomerSession.customer_user_id) == col(CustomerUser.id))
+        .outerjoin(Thread, col(Thread.customer_user_id) == col(CustomerUser.id))
+        .where(
+            col(CustomerSession.id) == CustomerSession.hash_token(session_cookie),
+            col(CustomerSession.expires_at) > func.clock_timestamp(),
+            col(CustomerUser.organization_id) == organization_id,
+        )
+        .order_by(col(Thread.created_at).desc(), col(Thread.id).desc())
+        .limit(1)
+    )
+    result = session.exec(statement).one_or_none()
+    if result is None:
+        raise unauthorized
+
+    customer, thread_id = result
+    if thread_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found", headers=headers)
+
+    response.headers.update(headers)
+    return CustomerUserResponse(
+        id=customer.id,
+        organization_id=customer.organization_id,
+        name=customer.name,
+        email=customer.email,
+        thread_id=thread_id,
+    )
+
+
 @app.post(
     "/threads/{thread_id}/messages",
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_thread_session, scope="function")],
 )
-async def post_message(thread_id: UUID, message: MessageIn) -> MessageAccepted:
-    # TODO: save the message, put the agent job on SQS, then return the message ID.
-    # sqs.send_message(QueueUrl="", MessageBody=)
-    sqs.send_message("")
+async def post_message(
+    thread_id: UUID,
+    message: MessageIn,
+    session: Annotated[Session, Depends(get_session)],
+) -> MessageAccepted:
+    #save the user posted message in the messages table
+    user_message = Message(
+        id=message.message_id,
+        thread_id=thread_id,
+        role="user",
+        text=message.text
+    )
+    session.add(user_message)
+    try:
+        await run_in_threadpool(session.commit)
+    except IntegrityError as error:
+        if isinstance(error.orig, UniqueViolation):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Message ID already exists") from error
+        if isinstance(error.orig, ForeignKeyViolation):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found") from error
+        raise
+    except OperationalError as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Could not confirm the message was saved"
+        ) from error
+
+    #add the message into the SQS queue and send the 202 accepted message with message_id 
+    await run_in_threadpool(
+        sqs.send_message,
+        QueueUrl=getenv("SQS_QUEUE_ID"),
+        MessageBody=json.dumps({
+            "thread_id": str(thread_id),
+            "message_id": str(message.message_id),
+            "text": message.text
+        })
+    )
+    return MessageAccepted(message_id=message.message_id)
     
-    raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "Not implemented yet")
 
 
 
-# TODO: forward this reply's Redis stream entries to the widget as server-sent events.
-@app.get("/messages/{message_id}/events")
-async def stream_reply(message_id: UUID) -> None:
+@app.get(
+    "/messages/{message_id}/events",
+    dependencies=[Depends(authenticate_message_response_stream_access)],
+    response_class=EventSourceResponse,
+)
+async def stream_reply(
+    message_id: UUID,
+    request: Request,
+    last_event_id: Annotated[RedisEntryId | None, Header()] = None,
+    after: RedisEntryId | None = None,
+) -> AsyncGenerator[ServerSentEvent]:
+    redis_client: Redis = request.app.state.redis
+    key = f"reply:{message_id}"
+    cursor = last_event_id or after or "0-0"
     
-    raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "Not implemented yet")
+    while True:
+        streams = await redis_client.xread({key: cursor}, count=100, block=2000)
+        for _, entries in streams:
+            for cursor, fields in entries:
+                if fields["type"] == "delta":
+                    yield ServerSentEvent(event="delta", id=cursor, data={"text": fields["text"]})
+                elif fields["type"] == "done":
+                    # Keep the last delta as the resume point so completion can be replayed.
+                    yield ServerSentEvent(event="done", data={})
+                    return
+
+
 
 
 

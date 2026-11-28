@@ -12,6 +12,7 @@ export class DevStack extends cdk.Stack {
 
     const queue = new sqs.Queue(this, 'mira-test-queue', {
       visibilityTimeout: cdk.Duration.seconds(180),
+      queueName: "mira-test-queue"
     });
 
     const agentRepository = new ecr.Repository(this, 'MiraDevRepository', {
@@ -23,7 +24,7 @@ export class DevStack extends cdk.Stack {
     const agent = new lambda.DockerImageFunction(this, 'TextAgent', {
       code: lambda.DockerImageCode.fromEcr(agentRepository, { tagOrDigest: 'test-002' }),
       architecture: lambda.Architecture.ARM_64,
-      timeout: cdk.Duration.seconds(30),
+      timeout: cdk.Duration.seconds(60),
       memorySize: 512,
     });
     const openaiSecret = secretsmanager.Secret.fromSecretNameV2(this, 'OpenAISecret', 'openai_api_key');

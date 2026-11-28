@@ -1,18 +1,25 @@
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import boto3
 from agents import Agent, Runner, set_default_openai_key
 from openai.types.responses import ResponseTextDeltaEvent
 from pydantic import BaseModel, Field, field_validator
 
+from reply_stream import publish_reply
+
 if TYPE_CHECKING:
     from mypy_boto3_secretsmanager import SecretsManagerClient
 
 class MessageBody(BaseModel):
     text: str = Field(pattern=r"\S")
+    # FastAPI supplies both IDs. Plain-text SQS console messages carry only the prompt.
+    thread_id: UUID | None = None
+    message_id: UUID | None = None
 
 class SqsRecord(BaseModel):
     body: MessageBody
@@ -48,27 +55,27 @@ if not secret_name:
 async_runner = asyncio.Runner()
 
 
+async def text_chunks(agent: Agent[None], prompt: str) -> AsyncIterator[str]:
+    result = Runner.run_streamed(agent, prompt)
+    async for event in result.stream_events():
+        if event.type == "raw_response_event" and isinstance(event.data, ResponseTextDeltaEvent):
+            yield event.data.delta
+
+
 async def stream_replies(sqs_event: SqsEvent) -> None:
     agent = Agent(
         name="conversation agent",
         instructions=(
             "a user will ask you questions about the e commerce website. the refund policy "
             "is only in the first week. User can also ask history questions. So you are "
-            "allowed to answer either history questions or question about refund policy. "
-            'Anything else asked by the user should be repsonded with "Sorry can\'t help '
-            'you with that. Anything else i can help you with? "'
+            "allow to answer question about refund policy only. "
+            'Anything else asked by the user should be responded with "Sorry can\'t help '
+            'you with that. Anything else i can help you with regardig refund policy? "'
         ),
-        model="gpt-6.2-sol",
+        model="gpt-6.0-sol",
     )
-
     for record in sqs_event.records:
-        result = Runner.run_streamed(agent, record.body.text)
-
-        async for event in result.stream_events():
-            if event.type == "raw_response_event" and isinstance(event.data, ResponseTextDeltaEvent):
-                print(event.data.delta, end="", flush=True)
-
-        print(flush=True)
+        await publish_reply(record.body.message_id, text_chunks(agent, record.body.text))
 
 
 def lambda_handler(event: dict[str, object], context: object) -> None:
