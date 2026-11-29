@@ -3,7 +3,7 @@ from os import getenv
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Request, Response, status
+from fastapi import Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func
 from sqlmodel import Session, col, select, update
 
@@ -13,6 +13,22 @@ from utils.database import get_session
 
 
 CUSTOMER_SESSION_COOKIE = "mira_customer_session"
+
+
+def require_customer_id(
+    session: Annotated[Session, Depends(get_session, scope="function")],
+    session_cookie: Annotated[str | None, Cookie(alias=CUSTOMER_SESSION_COOKIE)] = None,
+) -> UUID:
+    if session_cookie:
+        customer_id = session.exec(
+            select(CustomerSession.customer_user_id).where(
+                col(CustomerSession.id) == CustomerSession.hash_token(session_cookie),
+                col(CustomerSession.expires_at) > func.clock_timestamp(),
+            )
+        ).one_or_none()
+        if customer_id is not None:
+            return customer_id
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Valid customer session required")
 
 
 def set_customer_session_cookie(request: Request, response: Response, token: str) -> None:

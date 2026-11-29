@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import ChatBubble from './ChatBubble.svelte';
 	import TypeMessage from './TypeMessage.svelte';
+	import type { PageData } from './$types';
 
-	let { threadId }: { threadId: string } = $props();
+	let { threadId, history }: PageData = $props();
 	type Message = {
 		id: string;
 		text: string;
@@ -15,12 +15,23 @@
 		connection?: 'waiting' | 'reconnecting' | 'closed';
 	};
 	let messages = $state<Message[]>([]);
+	// If the page reloads its data in place, show each saved turn only once.
+	const savedKeys = $derived(
+		new Set(
+			history.map((m) =>
+				m.role === 'assistant' && m.reply_to_message_id ? 'reply:' + m.reply_to_message_id : m.id
+			)
+		)
+	);
 	let draft = $state('');
 	let sending = $state(false);
 	let sendError = $state('');
 	let list: HTMLDivElement;
 	const streams = new SvelteSet<EventSource>();
 	const lifetime = new AbortController();
+	onMount(() => {
+		void scrollToLatest();
+	});
 	onDestroy(() => {
 		lifetime.abort();
 		for (const stream of streams) stream.close();
@@ -33,7 +44,7 @@
 
 	function listen(reply: Message) {
 		if (!reply.replyTo) return;
-		const path = resolve('/api/messages/[messageId]/events', { messageId: reply.replyTo });
+		const path = `/api/messages/${encodeURIComponent(reply.replyTo)}/events`;
 		const query = reply.lastEventId ? `?${new URLSearchParams({ after: reply.lastEventId })}` : '';
 		const stream = new EventSource(path + query);
 		streams.add(stream);
@@ -71,7 +82,7 @@
 		const submittedDraft = draft;
 		try {
 			const messageId = crypto.randomUUID();
-			const response = await fetch(resolve('/api/threads/[threadId]/messages', { threadId }), {
+			const response = await fetch(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ message_id: messageId, text }),
@@ -103,7 +114,10 @@
 	bind:this={list}
 	class="grid grid-cols-[1fr] content-start gap-y-8 overflow-y-auto bg-[#f6f6f6] p-6"
 >
-	{#each messages as message (message.id)}
+	{#each history as message (message.id)}
+		<ChatBubble isAiGenerated={message.role === 'assistant'} text={message.text} />
+	{/each}
+	{#each messages.filter((message) => !savedKeys.has(message.id)) as message (message.id)}
 		<ChatBubble
 			isAiGenerated={!!message.replyTo}
 			text={message.text || (message.connection === 'waiting' ? 'Waiting for reply…' : '')}

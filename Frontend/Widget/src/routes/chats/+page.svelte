@@ -17,6 +17,6 @@
 		<h1 class="text-xl">Chat</h1>
 	</header>
 	{#key data.threadId}
-		<Conversation threadId={data.threadId} />
+		<Conversation threadId={data.threadId} history={data.history} />
 	{/key}
 </main>

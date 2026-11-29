@@ -22,14 +22,18 @@ type Customer = {
 export async function requireWidgetCustomer(event: RequestEvent): Promise<Customer> {
 	event.setHeaders({ 'cache-control': 'private, no-store' });
 	const query = new URLSearchParams({ organization_id: getOrganizationId(event.url) });
-	const signInUrl = `${resolve('/sign-in')}?${query}`;
-	if (!event.cookies.get(sessionCookie)) redirect(303, signInUrl);
+	if (!event.cookies.get(sessionCookie)) redirectToWidgetSignIn(event.url);
 	const response = await fetchCustomerApi(event, `customer-session?${query}`);
-	if (response.status === 401) redirect(303, signInUrl);
+	if (response.status === 401) redirectToWidgetSignIn(event.url);
 	if (!response.ok) error(502, 'Could not load the customer session.');
 	const customer = (await response.json()) as Customer | null;
-	if (customer === null) redirect(303, signInUrl);
+	if (customer === null) redirectToWidgetSignIn(event.url);
 	return customer;
+}
+
+export function redirectToWidgetSignIn(url: URL): never {
+	const query = new URLSearchParams({ organization_id: getOrganizationId(url) });
+	redirect(303, `${resolve('/sign-in')}?${query}`);
 }
 
 export function getOrganizationId(url: URL) {

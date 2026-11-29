@@ -18,6 +18,7 @@ from sqlmodel import Session, col, create_engine, select
 from models.ApplicationModels.MessagesIn import (
     CustomerUserIn,
     CustomerUserResponse,
+    HistoryMessage,
     MessageAccepted,
     MessageIn,
 )
@@ -27,6 +28,7 @@ from models.db.thread import Thread
 from models.db.message import Message
 from utils.customer_session import (
     CUSTOMER_SESSION_COOKIE,
+    require_customer_id,
     require_thread_session,
     set_customer_session_cookie,
 )
@@ -117,6 +119,27 @@ def get_customer_session(
         email=customer.email,
         thread_id=thread_id,
     )
+
+
+@app.get("/threads/{thread_id}/messages")
+def get_message_history(
+    thread_id: UUID,
+    response: Response,
+    customer_id: Annotated[UUID, Depends(require_customer_id)],
+    session: Annotated[Session, Depends(get_session, scope="function")],
+) -> list[HistoryMessage]:
+    # An owned thread with no messages produces one row containing None.
+    rows = session.exec(
+        select(Message)
+        .select_from(Thread)
+        .outerjoin(Message, col(Message.thread_id) == col(Thread.id))
+        .where(col(Thread.id) == thread_id, col(Thread.customer_user_id) == customer_id)
+        .order_by(col(Message.created_at), col(Message.id))
+    ).all()
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found")
+    response.headers["Cache-Control"] = "private, no-store"
+    return [HistoryMessage.model_validate(row, from_attributes=True) for row in rows if row is not None]
 
 
 @app.post(

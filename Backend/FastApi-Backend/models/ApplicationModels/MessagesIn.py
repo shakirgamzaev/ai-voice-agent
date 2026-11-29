@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 class CustomerUserIn(BaseModel):
@@ -24,3 +24,10 @@ class MessageIn(BaseModel):
 
 class MessageAccepted(BaseModel):
     message_id: UUID
+
+
+class HistoryMessage(BaseModel):
+    id: UUID
+    role: Literal["user", "assistant"]
+    text: str
+    reply_to_message_id: UUID | None
