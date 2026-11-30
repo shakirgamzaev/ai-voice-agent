@@ -1,17 +1,21 @@
 import * as cdk from 'aws-cdk-lib/core';
 import { Construct } from 'constructs';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as rds from 'aws-cdk-lib/aws-rds';
+import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as route53Targets from 'aws-cdk-lib/aws-route53-targets';
 
 export class DevStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
 
-    new ec2.Vpc(this, 'Vpc', {
+    const vpc = new ec2.Vpc(this, 'Vpc', {
       vpcName: 'mira-test',
       ipAddresses: ec2.IpAddresses.cidr('10.0.0.0/16'),
       maxAzs: 2,
@@ -22,6 +26,116 @@ export class DevStack extends cdk.Stack {
         { name: 'Data', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 20 },
       ],
     });
+
+    const fastApiSecurityGroup = new ec2.SecurityGroup(this, 'FastApiSecurityGroup', {
+      vpc,
+      description: 'FastAPI ECS tasks',
+    });
+    const dashboardSecurityGroup = new ec2.SecurityGroup(this, 'DashboardSecurityGroup', {
+      vpc,
+      description: 'Dashboard ECS tasks',
+    });
+    const widgetSecurityGroup = new ec2.SecurityGroup(this, 'WidgetSecurityGroup', {
+      vpc,
+      description: 'Widget ECS tasks',
+    });
+    const textAgentSecurityGroup = new ec2.SecurityGroup(this, 'TextAgentSecurityGroup', {
+      vpc,
+      description: 'Text-agent Lambda',
+    });
+    const databaseSecurityGroup = new ec2.SecurityGroup(this, 'DatabaseSecurityGroup', {
+      vpc,
+      description: 'RDS PostgreSQL',
+      allowAllOutbound: false,
+    });
+
+    const postgresPort = ec2.Port.tcp(5432);
+    databaseSecurityGroup.addIngressRule(fastApiSecurityGroup, postgresPort, 'PostgreSQL from FastAPI');
+    databaseSecurityGroup.addIngressRule(dashboardSecurityGroup, postgresPort, 'PostgreSQL from Dashboard');
+    databaseSecurityGroup.addIngressRule(textAgentSecurityGroup, postgresPort, 'PostgreSQL from text-agent Lambda');
+
+    const cacheSecurityGroup = new ec2.SecurityGroup(this, 'CacheSecurityGroup', {
+      vpc,
+      description: 'ElastiCache reply streams',
+      allowAllOutbound: false,
+    });
+    const cachePorts = ec2.Port.tcpRange(6379, 6380);
+    cacheSecurityGroup.addIngressRule(textAgentSecurityGroup, cachePorts, 'Reply streams from text-agent Lambda');
+    cacheSecurityGroup.addIngressRule(fastApiSecurityGroup, cachePorts, 'Reply streams from FastAPI');
+
+    new rds.DatabaseInstance(this, 'Database', {
+      engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_18 }),
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
+      databaseName: 'miraai',
+      credentials: rds.Credentials.fromGeneratedSecret('postgres'),
+      vpc,
+      vpcSubnets: { subnetGroupName: 'Data' },
+      securityGroups: [databaseSecurityGroup],
+      publiclyAccessible: false,
+      multiAz: false,
+      allocatedStorage: 20,
+      storageType: rds.StorageType.GP3,
+      storageEncrypted: true,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    const alb = new elbv2.ApplicationLoadBalancer(this, 'ApplicationLoadBalancer', {
+      vpc,
+      internetFacing: true,
+      vpcSubnets: { subnetGroupName: 'Public' },
+    });
+
+    fastApiSecurityGroup.connections.allowFrom(alb, ec2.Port.tcp(8000), 'FastAPI from ALB');
+    widgetSecurityGroup.connections.allowFrom(alb, ec2.Port.tcp(3000), 'Widget from ALB');
+    dashboardSecurityGroup.connections.allowFrom(alb, ec2.Port.tcp(3000), 'Dashboard from ALB');
+
+    const certificateArn = new cdk.CfnParameter(this, 'CertificateArn', {
+      type: 'String',
+      description: 'Regional ACM certificate ARN covering widget.shakmira.com and dashboard.shakmira.com',
+    });
+    const https = alb.addListener('Https', {
+      port: 443,
+      certificates: [elbv2.ListenerCertificate.fromArn(certificateArn.valueAsString)],
+      defaultAction: elbv2.ListenerAction.fixedResponse(404),
+    });
+
+    const targetProps = { vpc, protocol: elbv2.ApplicationProtocol.HTTP, targetType: elbv2.TargetType.IP };
+    const fastApiTargets = new elbv2.ApplicationTargetGroup(this, 'FastApiTargets', {
+      ...targetProps, port: 8000, healthCheck: { path: '/health' },
+    });
+    const frontendProps = { ...targetProps, port: 3000, healthCheck: { path: '/robots.txt' } };
+    const widgetTargets = new elbv2.ApplicationTargetGroup(this, 'WidgetTargets', frontendProps);
+    const dashboardTargets = new elbv2.ApplicationTargetGroup(this, 'DashboardTargets', frontendProps);
+
+    const widgetHost = elbv2.ListenerCondition.hostHeaders(['widget.shakmira.com']);
+    const apiRule = new elbv2.ApplicationListenerRule(this, 'WidgetApiRule', {
+      listener: https,
+      priority: 1,
+      conditions: [widgetHost, elbv2.ListenerCondition.pathPatterns(['/api/*'])],
+      targetGroups: [fastApiTargets],
+    });
+    // FastAPI declares its routes without the Widget's public /api prefix.
+    const apiResource = apiRule.node.defaultChild as elbv2.CfnListenerRule;
+    apiResource.transforms = [{
+      type: 'url-rewrite',
+      urlRewriteConfig: { rewrites: [{ regex: '^/api/(.*)$', replace: '/$1' }] },
+    }];
+    https.addTargetGroups('WidgetRule', {
+      priority: 2, conditions: [widgetHost], targetGroups: [widgetTargets],
+    });
+    https.addTargetGroups('DashboardRule', {
+      priority: 3,
+      conditions: [elbv2.ListenerCondition.hostHeaders(['dashboard.shakmira.com'])],
+      targetGroups: [dashboardTargets],
+    });
+
+    const zone = route53.HostedZone.fromLookup(this, 'PublicHostedZone', {
+      domainName: 'shakmira.com',
+      privateZone: false,
+    });
+    const target = route53.RecordTarget.fromAlias(new route53Targets.LoadBalancerTarget(alb));
+    new route53.ARecord(this, 'WidgetAlias', { zone, recordName: 'widget', target });
+    new route53.ARecord(this, 'DashboardAlias', { zone, recordName: 'dashboard', target });
 
     const queue = new sqs.Queue(this, 'mira-test-queue', {
       visibilityTimeout: cdk.Duration.seconds(180),
@@ -35,6 +149,9 @@ export class DevStack extends cdk.Stack {
     });
     
     const agent = new lambda.DockerImageFunction(this, 'TextAgent', {
+      vpc,
+      vpcSubnets: { subnetGroupName: 'Application' },
+      securityGroups: [textAgentSecurityGroup],
       code: lambda.DockerImageCode.fromEcr(agentRepository, { tagOrDigest: 'test-002' }),
       architecture: lambda.Architecture.ARM_64,
       timeout: cdk.Duration.seconds(60),
