@@ -10,6 +10,8 @@ import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as route53Targets from 'aws-cdk-lib/aws-route53-targets';
+import * as elasticache from 'aws-cdk-lib/aws-elasticache';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
 
 export class DevStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -137,22 +139,58 @@ export class DevStack extends cdk.Stack {
     new route53.ARecord(this, 'WidgetAlias', { zone, recordName: 'widget', target });
     new route53.ARecord(this, 'DashboardAlias', { zone, recordName: 'dashboard', target });
 
-    const queue = new sqs.Queue(this, 'mira-test-queue', {
-      visibilityTimeout: cdk.Duration.seconds(180),
-      queueName: "mira-test-queue"
+    new elasticache.CfnServerlessCache(this, 'ReplyCache', {
+      serverlessCacheName: 'mira-test-replies',
+      engine: 'valkey',
+      connectionType: 'vpc',
+      subnetIds: vpc.selectSubnets({ subnetGroupName: 'Data' }).subnetIds,
+      securityGroupIds: [cacheSecurityGroup.securityGroupId],
     });
 
-    const agentRepository = new ecr.Repository(this, 'MiraDevRepository', {
+    const cluster = new ecs.Cluster(this, 'Cluster', {
+      clusterName: 'mira-test',
+      vpc,
+    });
+
+    
+
+    const imageRepository = new ecr.Repository(this, 'MiraDevRepository', {
       repositoryName: 'mira-test',
       emptyOnDelete: true,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    const widgetTask = new ecs.FargateTaskDefinition(this, 'WidgetTask', {
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: { operatingSystemFamily: ecs.OperatingSystemFamily.LINUX, cpuArchitecture: ecs.CpuArchitecture.ARM64 },
+    });
+    widgetTask.addContainer('Widget', {
+      image: ecs.ContainerImage.fromEcrRepository(imageRepository, 'widget-v1'),
+      portMappings: [{ containerPort: 3000 }],
+      environment: { ORIGIN: 'https://widget.shakmira.com', FASTAPI_BASE_URL: 'https://widget.shakmira.com/api/' },
+      logging: ecs.LogDriver.awsLogs({ streamPrefix: 'widget' }),
+    });
+
+    const widgetService = new ecs.FargateService(this, 'WidgetService', {
+      cluster,
+      taskDefinition: widgetTask,
+      desiredCount: 1,
+      vpcSubnets: { subnetGroupName: 'Application' },
+      securityGroups: [widgetSecurityGroup],
+    });
+    widgetService.attachToApplicationTargetGroup(widgetTargets);
+
+    const queue = new sqs.Queue(this, 'mira-test-queue', {
+      visibilityTimeout: cdk.Duration.seconds(180),
+      queueName: "mira-test-queue"
     });
     
     const agent = new lambda.DockerImageFunction(this, 'TextAgent', {
       vpc,
       vpcSubnets: { subnetGroupName: 'Application' },
       securityGroups: [textAgentSecurityGroup],
-      code: lambda.DockerImageCode.fromEcr(agentRepository, { tagOrDigest: 'test-002' }),
+      code: lambda.DockerImageCode.fromEcr(imageRepository, { tagOrDigest: 'test-002' }),
       architecture: lambda.Architecture.ARM_64,
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
@@ -164,7 +202,7 @@ export class DevStack extends cdk.Stack {
 
 
 
-    new cdk.CfnOutput(this, 'RepositoryUri', { value: agentRepository.repositoryUri });
+    new cdk.CfnOutput(this, 'RepositoryUri', { value: imageRepository.repositoryUri });
     new cdk.CfnOutput(this, 'QueueUrl', { value: queue.queueUrl });
   }
 }
