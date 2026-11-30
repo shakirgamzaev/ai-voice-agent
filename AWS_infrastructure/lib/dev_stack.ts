@@ -12,6 +12,7 @@ import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as route53Targets from 'aws-cdk-lib/aws-route53-targets';
 import * as elasticache from 'aws-cdk-lib/aws-elasticache';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 
 export class DevStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -65,7 +66,7 @@ export class DevStack extends cdk.Stack {
     cacheSecurityGroup.addIngressRule(textAgentSecurityGroup, cachePorts, 'Reply streams from text-agent Lambda');
     cacheSecurityGroup.addIngressRule(fastApiSecurityGroup, cachePorts, 'Reply streams from FastAPI');
 
-    new rds.DatabaseInstance(this, 'Database', {
+    const database = new rds.DatabaseInstance(this, 'Database', {
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_18 }),
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
       databaseName: 'miraai',
@@ -139,7 +140,7 @@ export class DevStack extends cdk.Stack {
     new route53.ARecord(this, 'WidgetAlias', { zone, recordName: 'widget', target });
     new route53.ARecord(this, 'DashboardAlias', { zone, recordName: 'dashboard', target });
 
-    new elasticache.CfnServerlessCache(this, 'ReplyCache', {
+    const replyCache = new elasticache.CfnServerlessCache(this, 'ReplyCache', {
       serverlessCacheName: 'mira-test-replies',
       engine: 'valkey',
       connectionType: 'vpc',
@@ -160,6 +161,13 @@ export class DevStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
+    const testLogOptions = {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    };
+    const widgetLogs = new logs.LogGroup(this, 'WidgetLogs', {
+      ...testLogOptions, logGroupName: '/ecs/mira-test/widget',
+    });
     const widgetTask = new ecs.FargateTaskDefinition(this, 'WidgetTask', {
       cpu: 256,
       memoryLimitMiB: 512,
@@ -169,7 +177,7 @@ export class DevStack extends cdk.Stack {
       image: ecs.ContainerImage.fromEcrRepository(imageRepository, 'widget-v1'),
       portMappings: [{ containerPort: 3000 }],
       environment: { ORIGIN: 'https://widget.shakmira.com', FASTAPI_BASE_URL: 'https://widget.shakmira.com/api/' },
-      logging: ecs.LogDriver.awsLogs({ streamPrefix: 'widget' }),
+      logging: ecs.LogDriver.awsLogs({ logGroup: widgetLogs, streamPrefix: 'widget' }),
     });
 
     const widgetService = new ecs.FargateService(this, 'WidgetService', {
@@ -186,10 +194,31 @@ export class DevStack extends cdk.Stack {
       queueName: "mira-test-queue"
     });
     
+    const fastApiLogs = new logs.LogGroup(this, 'FastApiLogs', {
+      ...testLogOptions, logGroupName: '/ecs/mira-test/fastapi',
+    });
+    const fastApiTask = new ecs.FargateTaskDefinition(this, 'FastApiTask', {
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: { operatingSystemFamily: ecs.OperatingSystemFamily.LINUX, cpuArchitecture: ecs.CpuArchitecture.ARM64 },
+    });
+    fastApiTask.addContainer('FastApi', {
+      image: ecs.ContainerImage.fromEcrRepository(imageRepository, 'fastapi-v1'),
+      portMappings: [{ containerPort: 8000 }],
+      environment: { SQS_QUEUE_ID: queue.queueUrl },
+      logging: ecs.LogDriver.awsLogs({ logGroup: fastApiLogs, streamPrefix: 'fastapi' }),
+    });
+    queue.grant(fastApiTask.taskRole, 'sqs:SendMessage');
+
     const agent = new lambda.DockerImageFunction(this, 'TextAgent', {
       vpc,
       vpcSubnets: { subnetGroupName: 'Application' },
       securityGroups: [textAgentSecurityGroup],
+      environment: {
+        REDIS_CLUSTER_MODE: 'true',
+        REDIS_URL: `rediss://${replyCache.attrEndpointAddress}:${replyCache.attrEndpointPort}`,
+        DATABASE_SECRET_ARN: database.secret!.secretArn,
+      },
       code: lambda.DockerImageCode.fromEcr(imageRepository, { tagOrDigest: 'test-002' }),
       architecture: lambda.Architecture.ARM_64,
       timeout: cdk.Duration.seconds(60),
@@ -197,6 +226,7 @@ export class DevStack extends cdk.Stack {
     });
     const openaiSecret = secretsmanager.Secret.fromSecretNameV2(this, 'OpenAISecret', 'openai_api_key');
     openaiSecret.grantRead(agent);
+    database.secret!.grantRead(agent);
     agent.addEventSource(new SqsEventSource(queue, { batchSize: 1 }));
 
 

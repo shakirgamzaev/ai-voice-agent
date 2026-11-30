@@ -1,6 +1,6 @@
 from asyncio import timeout
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from os import getenv
 from typing import Annotated
 from uuid import UUID
@@ -9,7 +9,7 @@ from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
-from redis.asyncio import Redis
+from redis.asyncio import Redis, RedisCluster
 
 from sqlalchemy import func
 from sqlalchemy.engine import Engine
@@ -57,7 +57,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     engine = create_engine(database_url, pool_pre_ping=True, connect_args={"connect_timeout": 8})
     try:
         await run_in_threadpool(check_database_connection, engine)
-        async with Redis.from_url(redis_url, decode_responses=True) as redis_client:
+        if getenv("REDIS_CLUSTER_MODE", "").lower() == "true":
+            client = RedisCluster.from_url(redis_url, ssl=True, decode_responses=True)
+        else:
+            client = Redis.from_url(redis_url, decode_responses=True)
+        async with aclosing(client) as redis_client:
             async with timeout(5):
                 await redis_client.ping()
             app.state.engine = engine
@@ -199,7 +203,7 @@ async def stream_reply(
     last_event_id: Annotated[RedisEntryId | None, Header()] = None,
     after: RedisEntryId | None = None,
 ) -> AsyncGenerator[ServerSentEvent]:
-    redis_client: Redis = request.app.state.redis
+    redis_client: Redis | RedisCluster = request.app.state.redis
     key = f"reply:{message_id}"
     cursor = last_event_id or after or "0-0"
     
