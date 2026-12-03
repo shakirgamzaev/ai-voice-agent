@@ -66,10 +66,11 @@ export class DevStack extends cdk.Stack {
     cacheSecurityGroup.addIngressRule(textAgentSecurityGroup, cachePorts, 'Reply streams from text-agent Lambda');
     cacheSecurityGroup.addIngressRule(fastApiSecurityGroup, cachePorts, 'Reply streams from FastAPI');
 
+    const databaseName = 'miraai';
     const database = new rds.DatabaseInstance(this, 'Database', {
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_18 }),
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
-      databaseName: 'miraai',
+      databaseName,
       credentials: rds.Credentials.fromGeneratedSecret('postgres'),
       vpc,
       vpcSubnets: { subnetGroupName: 'Data' },
@@ -147,6 +148,7 @@ export class DevStack extends cdk.Stack {
       subnetIds: vpc.selectSubnets({ subnetGroupName: 'Data' }).subnetIds,
       securityGroupIds: [cacheSecurityGroup.securityGroupId],
     });
+    const redisUrl = `rediss://${replyCache.attrEndpointAddress}:${replyCache.attrEndpointPort}`;
 
     const cluster = new ecs.Cluster(this, 'Cluster', {
       clusterName: 'mira-test',
@@ -155,11 +157,7 @@ export class DevStack extends cdk.Stack {
 
     
 
-    const imageRepository = new ecr.Repository(this, 'MiraDevRepository', {
-      repositoryName: 'mira-test',
-      emptyOnDelete: true,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
+    const imageRepository = ecr.Repository.fromRepositoryName(this, 'MiraDevRepository', 'mira-test');
 
     const testLogOptions = {
       retention: logs.RetentionDays.ONE_WEEK,
@@ -187,7 +185,7 @@ export class DevStack extends cdk.Stack {
       vpcSubnets: { subnetGroupName: 'Application' },
       securityGroups: [widgetSecurityGroup],
     });
-    widgetService.attachToApplicationTargetGroup(widgetTargets);
+    widgetTargets.addTarget(widgetService);
 
     const queue = new sqs.Queue(this, 'mira-test-queue', {
       visibilityTimeout: cdk.Duration.seconds(180),
@@ -205,10 +203,28 @@ export class DevStack extends cdk.Stack {
     fastApiTask.addContainer('FastApi', {
       image: ecs.ContainerImage.fromEcrRepository(imageRepository, 'fastapi-v1'),
       portMappings: [{ containerPort: 8000 }],
-      environment: { SQS_QUEUE_ID: queue.queueUrl },
+      environment: {
+        SQS_QUEUE_ID: queue.queueUrl,
+        DATABASE_URL: `postgresql+psycopg://${database.dbInstanceEndpointAddress}:${database.dbInstanceEndpointPort}/${databaseName}?sslmode=require`,
+        REDIS_URL: redisUrl,
+        REDIS_CLUSTER_MODE: 'true',
+      },
+      secrets: {
+        PGUSER: ecs.Secret.fromSecretsManager(database.secret!, 'username'),
+        PGPASSWORD: ecs.Secret.fromSecretsManager(database.secret!, 'password'),
+      },
       logging: ecs.LogDriver.awsLogs({ logGroup: fastApiLogs, streamPrefix: 'fastapi' }),
     });
     queue.grant(fastApiTask.taskRole, 'sqs:SendMessage');
+
+    const fastApiService = new ecs.FargateService(this, 'FastApiService', {
+      cluster,
+      taskDefinition: fastApiTask,
+      desiredCount: 1,
+      vpcSubnets: { subnetGroupName: 'Application' },
+      securityGroups: [fastApiSecurityGroup],
+    });
+    fastApiTargets.addTarget(fastApiService);
 
     const agent = new lambda.DockerImageFunction(this, 'TextAgent', {
       vpc,
@@ -216,10 +232,10 @@ export class DevStack extends cdk.Stack {
       securityGroups: [textAgentSecurityGroup],
       environment: {
         REDIS_CLUSTER_MODE: 'true',
-        REDIS_URL: `rediss://${replyCache.attrEndpointAddress}:${replyCache.attrEndpointPort}`,
+        REDIS_URL: redisUrl,
         DATABASE_SECRET_ARN: database.secret!.secretArn,
       },
-      code: lambda.DockerImageCode.fromEcr(imageRepository, { tagOrDigest: 'test-002' }),
+      code: lambda.DockerImageCode.fromEcr(imageRepository, { tagOrDigest: 'test-003' }),
       architecture: lambda.Architecture.ARM_64,
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,

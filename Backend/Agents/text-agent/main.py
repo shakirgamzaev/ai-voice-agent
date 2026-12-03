@@ -67,12 +67,12 @@ async def stream_replies(sqs_event: SqsEvent) -> None:
         name="conversation agent",
         instructions=(
             "a user will ask you questions about the e commerce website. the refund policy "
-            "is only in the first week. User can also ask history questions. So you are "
+            "is only in the first week. . So you are "
             "allow to answer question about refund policy only. "
             'Anything else asked by the user should be responded with "Sorry can\'t help '
-            'you with that. Anything else i can help you with regardig refund policy? "'
+            'you with that. Anything else i can help you with regarding refund policy? "'
         ),
-        model="gpt-6.0-sol",
+        model="gpt-6.1-sol",
     )
     for record in sqs_event.records:
         await publish_reply(record.body.message_id, text_chunks(agent, record.body.text))

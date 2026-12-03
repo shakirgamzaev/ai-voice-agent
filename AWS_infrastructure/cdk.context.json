@@ -1,0 +1,14 @@
+{
+  "availability-zones:account=559716407177:region=us-east-1": [
+    "us-east-1a",
+    "us-east-1b",
+    "us-east-1c",
+    "us-east-1d",
+    "us-east-1e",
+    "us-east-1f"
+  ],
+  "hosted-zone:account=559716407177:domainName=shakmira.com:privateZone=false:region=us-east-1": {
+    "Id": "/hostedzone/Z0587408NN7L7VX9YEIT",
+    "Name": "shakmira.com."
+  }
+}
