@@ -1,3 +1,10 @@
 @import 'tailwindcss';
 @plugin '@tailwindcss/typography';
 @source '../../../packages/ui/src';
+
+@theme {
+	--color-conversation-list-text: #4b5563;
+	--color-status-resolved: #03ad26;
+	--color-status-unresolved: #ed0505;
+	--color-status-escalated: #f2a324;
+}

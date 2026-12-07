@@ -29,7 +29,7 @@
 	];
 </script>
 
-<main class="grid h-dvh grid-cols-[20rem_2px_1fr]">
+<main class="grid h-dvh grid-cols-[18.3rem_2px_1fr]">
 	<!--Left section, (wraps all dashboard routes)-->
 	<div class="flex flex-col gap-8 p-2.5">
 		

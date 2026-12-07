@@ -2,7 +2,8 @@ name: "miraAi"
 
 services:
   postgres-db:
-    image: postgres:18.7
+    container_name: postgres-db
+    image: postgres:19
     shm_size: 128mb
     env_file:
       - ./.postgre.env
@@ -20,12 +21,19 @@ services:
     image: mira-fastapi-backend:latest
     platform: linux/arm64
     pull_policy: never
+    network_mode: "service:aws-emulator"
+    volumes:
+      - "${HOME}/.aws/emulator:/emulator-state:ro"
     env_file:
       - ./Backend/FastApi-Backend/.docker.env
     environment:
       REDIS_URL: redis://redis:6379/0
-    ports:
-      - "127.0.0.1:8000:8000"
+      AWS_ENDPOINT_URL_SQS: https://127.0.0.1:9297
+      AWS_SHARED_CREDENTIALS_FILE: /emulator-state/9297/emulator_credentials
+      AWS_CA_BUNDLE: /emulator-state/9297/ca.pem
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      SQS_QUEUE_ID: "${SQS_QUEUE_ID}"
     depends_on:
       postgres-db:
         condition: service_healthy
@@ -44,6 +52,58 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  text-agent:
+    container_name: text-agent
+    image: text-agent:test-003
+    platform: linux/arm64
+    pull_policy: never
+    env_file:
+      - ./Backend/FastApi-Backend/.docker.env
+      - ./Backend/Agents/text-agent/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:9000:8080"
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  aws-emulator:
+    build: .
+    platform: linux/arm64
+    command: ["-p", "9297"]
+    ports:
+      - "127.0.0.1:9297:9297"
+      - "127.0.0.1:8000:8000"
+    environment:
+      HOME: "${HOME}"
+    volumes:
+      - "${HOME}/.aws/emulator:${HOME}/.aws/emulator"
+    mem_limit: 2g
+    memswap_limit: 2g
+
+  sqs-poller:
+    image: mira-sqs-poller:local
+    build: ./Backend/sqsPollScript
+    # Use the loopback address in the emulator's TLS certificate.
+    network_mode: "service:aws-emulator"
+    depends_on:
+      - aws-emulator
+      - text-agent
+    restart: on-failure
+    environment:
+      AWS_ENDPOINT_URL_SQS: https://127.0.0.1:9297
+      AWS_SHARED_CREDENTIALS_FILE: /emulator-state/9297/emulator_credentials
+      AWS_CA_BUNDLE: /emulator-state/9297/ca.pem
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      SQS_QUEUE_NAME: ${SQS_QUEUE_NAME:-mira-test-queue}
+      LAMBDA_INVOKE_URL: http://text-agent:8080/2015-03-31/functions/function/invocations
+    volumes:
+      - "${HOME}/.aws/emulator:/emulator-state:ro"
 
 volumes:
   postgres-data:
