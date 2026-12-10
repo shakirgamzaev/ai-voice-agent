@@ -1,18 +1,17 @@
 <script lang="ts">
 	import ConvListItem from './ConvListItem.svelte';
-
-	const conversationList = Array.from({ length: 30 }, (_, index) => index);
-	const statuses = ['resolved', 'unresolved', 'escalated'] as const;
-	const previewTime = Date.now();
+	import type { PageData } from '../$types';
+	let { threads }: { threads: PageData['threads'] } = $props();
+	
 </script>
 
 <div class="flex w-full flex-col overflow-hidden max-h-ful">
-	{#each conversationList as index (index)}
+	{#each threads as thread (thread.thread_id)}
 		<ConvListItem
-			customerUserName={`Customer ${index}`}
-			dateLastMessage={new Date(previewTime - index * 60_000)}
-			latestMessageText="Could you help me check whether my order is eligible for a refund? I was checking it out"
-			conversationStatus={statuses[index % statuses.length]}
+			customerUserName={thread.customer_name}
+			dateLastMessage={new Date(thread.latest_message_at ?? thread.created_at)}
+			latestMessageText={thread.latest_message_text ?? 'No messages yet'}
+			conversationStatus="unresolved"
 		/>
 	{/each}
 </div>

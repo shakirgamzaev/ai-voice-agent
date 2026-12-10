@@ -16,5 +16,6 @@ export const variables = defineEnvVars({
 			}
 			return value.trim()
 		}
-	}
+	},
+	FASTAPI_URL:{}
 });

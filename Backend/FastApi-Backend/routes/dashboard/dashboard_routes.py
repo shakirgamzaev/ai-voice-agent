@@ -14,7 +14,7 @@ dashboard_router = APIRouter(prefix="/dashboard", dependencies=[Depends(verify_j
 #user_id, which is the id of the operator, 
 @dashboard_router.get("/threads")
 async def get_threads(
-    organization_id: Annotated[str, Query(min_length=1)],
+    organization_id: Annotated[str, Query(min_length=1, max_length=2000)],
     operator_id: Annotated[str, Depends(verify_jwt_token)],
     session: Annotated[Session, Depends(get_session)],
     response: Response,
