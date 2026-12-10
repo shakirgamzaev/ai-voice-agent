@@ -1,4 +1,4 @@
-# The build context is Frontend. Only send the Widget sources and workspace manifests.
+# The build context is Frontend. Include the Widget, shared UI sources and workspace manifests.
 **
 !package.json
 !package-lock.json
@@ -7,6 +7,8 @@
 !packages/
 !packages/ui/
 !packages/ui/package.json
+!packages/ui/src/
+!packages/ui/src/**
 !Widget/
 !Widget/package.json
 !Widget/vite.config.ts

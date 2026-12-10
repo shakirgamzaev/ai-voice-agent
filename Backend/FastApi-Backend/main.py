@@ -5,6 +5,7 @@ from os import getenv
 from typing import Annotated
 from uuid import UUID
 import json
+from jwt import PyJWKSet
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -33,8 +34,12 @@ from utils.customer_session import (
     set_customer_session_cookie,
 )
 from utils.database import get_session
+from routes.dashboard.dashboard_routes import dashboard_router
 from utils.message_response_stream import RedisEntryId, authenticate_message_response_stream_access
 import boto3
+from os import environ
+from urllib.request import Request as URLRequest, urlopen
+
 
 
 sqs = boto3.client("sqs")
@@ -45,6 +50,22 @@ def check_database_connection(engine: Engine) -> None:
         connection.exec_driver_sql("SELECT 1")
 
 
+#function that calls better auth which lives in dashboard sveltekit server and fetches the jwks public key that is used to verify the incoming jwt tokens
+def fetch_dashboard_jwks() -> PyJWKSet:
+    request = URLRequest(environ["DASHBOARD_JWKS_URL"])
+    if host := getenv("DASHBOARD_JWKS_HOST"):
+        request.add_header("Host", host)
+
+    with urlopen(request, timeout=5) as response:
+        jwks = json.load(response)
+
+    if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list) or not jwks["keys"]:
+        raise ValueError("Dashboard JWKS must contain a non-empty keys array")
+    return PyJWKSet.from_dict(jwks)
+
+
+
+#starts the database connection and Redis connection before the server begins accepting http requests from clients
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     database_url = getenv("DATABASE_URL")
@@ -66,12 +87,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 await redis_client.ping()
             app.state.engine = engine
             app.state.redis = redis_client
+            app.state.jwk = await run_in_threadpool(fetch_dashboard_jwks)
             yield
     finally:
         await run_in_threadpool(engine.dispose)
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(dashboard_router)
 
 
 # Deliberately checks nothing but the process itself: if this also checked Postgres or Redis,

@@ -34,6 +34,9 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       AWS_EC2_METADATA_DISABLED: "true"
       SQS_QUEUE_ID: "${SQS_QUEUE_ID}"
+      DASHBOARD_JWKS_URL: http://host.docker.internal:5173/api/auth/jwks
+      DASHBOARD_JWKS_HOST: localhost:5173
+      DASHBOARD_JWT_ISSUER: http://localhost:5173
     depends_on:
       postgres-db:
         condition: service_healthy

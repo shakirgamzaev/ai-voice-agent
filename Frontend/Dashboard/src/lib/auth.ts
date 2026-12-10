@@ -1,5 +1,5 @@
 import { betterAuth } from 'better-auth';
-import { organization } from 'better-auth/plugins';
+import { organization, jwt } from 'better-auth/plugins';
 import { Pool } from 'pg';
 import { DATABASE_URL, 
 		BETTER_AUTH_SECRET,
@@ -11,7 +11,8 @@ import { sendPasswordResetEmail } from './server/sendPasswordResetEmail';
 
 export const auth = betterAuth({
 	plugins: [
-		organization()
+		organization(),
+		jwt()
 	],
 	database: {
     	dialect: new PostgresDialect({

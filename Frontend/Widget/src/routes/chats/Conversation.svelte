@@ -2,7 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import ChatBubble from './ChatBubble.svelte';
+	import { ChatBubble } from '@voice-agent/ui';
 	import TypeMessage from './TypeMessage.svelte';
 	import type { PageData } from './$types';
 

@@ -10,6 +10,7 @@ FROM workspace AS build
 COPY Widget/vite.config.ts Widget/tsconfig.json ./Widget/
 RUN --mount=type=cache,target=/root/.npm npm ci --workspace widget --include=dev --no-audit --no-fund
 COPY Widget/src ./Widget/src
+COPY packages/ui/src ./packages/ui/src
 COPY Widget/static ./Widget/static
 # SvelteKit validates the URL during build analysis. ECS supplies the real URL at runtime.
 RUN FASTAPI_BASE_URL=http://fastapi.invalid npm run build --workspace widget
