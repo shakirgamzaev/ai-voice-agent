@@ -1,6 +1,7 @@
 import { auth } from "#lib/auth.js";
 import { svelteKitHandler } from "better-auth/svelte-kit";
-import { building } from "$app/env"; 
+import { building, dev } from "$app/env";
+import { BETTER_AUTH_URL } from "$app/env/private";
 import { redirect } from "@sveltejs/kit";
 
 // The signed-in user's role in the given organization, e.g. "owner", "admin" or "member".
@@ -13,6 +14,14 @@ async function getOrganizationRole(headers: Headers, organizationId: string) {
 }
 
 export async function handle({ event, resolve }) {
+    // Vite advertises 127.0.0.1, but Better Auth handles requests only on its configured origin.
+    if (dev && event.route.id && event.request.method === "GET" && event.url.hostname === "127.0.0.1") {
+        const target = new URL(event.url);
+        target.hostname = "localhost";
+        const authOrigin = new URL(BETTER_AUTH_URL).origin;
+        if (target.origin === authOrigin) redirect(307, target, { external: [authOrigin] });
+    }
+
     // Match on the resolved route, not the raw URL: an encoded path such as /%64ashboard
     // still resolves to /dashboard but would slip past a pathname string check.
     const routeId: string = event.route.id ?? '';
