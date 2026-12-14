@@ -1,13 +1,20 @@
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import text
-from sqlmodel import Session
+from sqlalchemy import Nullable, text
+from sqlalchemy.orm import aliased
+from sqlmodel import Session, col, select
 
+from models.ApplicationModels.MessagesIn import HistoryMessage
 from models.ApplicationModels.dashboard_thread import DashboardThread
+from models.db.customer_user import CustomerUser, member_table
+from models.db.message import Message
+from models.db.thread import Thread
 from utils.database import get_session
 from utils.jwt_authentication import verify_jwt_token
+
 
 dashboard_router = APIRouter(prefix="/dashboard", dependencies=[Depends(verify_jwt_token)])
 
@@ -62,3 +69,43 @@ def _load_threads(session: Session, organization_id: str, operator_id: str) -> l
         if connection.execute(membership, params).first() is None:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Organization access denied")
     return threads
+
+
+@dashboard_router.get("/threads/{thread_id}/messages")
+async def getMessagesForThread(
+    thread_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    operator_id: Annotated[str, Depends(verify_jwt_token)],
+    response: Response,
+    limit: Annotated[int | None, Query(gt=0)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[HistoryMessage]:
+    """Return the requested page of an operator's conversation, oldest message first."""
+    # Page only the messages so an empty page still preserves the authorized thread.
+    page = (
+        select(Message)
+        .where(col(Message.thread_id) == thread_id)
+        .order_by(col(Message.created_at).desc(), col(Message.id).desc())
+        .limit(limit)
+        .offset(offset)
+        .subquery()
+    )
+    page_message = aliased(Message, page)
+    sql_statement = (
+        select(Nullable(page_message))
+        .select_from(Thread)
+        .join(CustomerUser, col(Thread.customer_user_id) == col(CustomerUser.id))
+        .join(member_table, col(CustomerUser.organization_id) == member_table.c.organizationId)
+        .outerjoin(page_message, col(page_message.thread_id) == col(Thread.id))
+        .where(col(Thread.id) == thread_id, member_table.c.userId == operator_id)
+        .order_by(col(page_message.created_at), col(page_message.id))
+    )
+
+    def fetch_messages() -> list[HistoryMessage]:
+        rows = session.exec(sql_statement).unique().all()
+        if not rows:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found")
+        return [HistoryMessage.model_validate(row, from_attributes=True) for row in rows if row is not None]
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run_in_threadpool(fetch_messages)

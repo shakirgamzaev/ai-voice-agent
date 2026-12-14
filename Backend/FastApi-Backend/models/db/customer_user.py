@@ -4,11 +4,20 @@ from sqlalchemy import UniqueConstraint
 from sqlmodel import Column, Field, ForeignKey, MetaData, SQLModel, Table, Text
 
 
-# Better Auth manages this table. FastAPI references it through a foreign key.
+# Better Auth manages these tables. Keep them outside SQLModel's migration metadata.
 _organization = Table(
     "organization",
     MetaData(),
     Column("id", Text, primary_key=True),
+    schema="authentication",
+)
+
+member_table = Table(
+    "member",
+    _organization.metadata,
+    Column("id", Text, primary_key=True),
+    Column("organizationId", Text, ForeignKey(_organization.c.id), nullable=False),
+    Column("userId", Text, nullable=False),
     schema="authentication",
 )
 

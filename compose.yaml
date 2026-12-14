@@ -19,8 +19,13 @@ services:
 
   mira-fastapi-server:
     image: mira-fastapi-backend:latest
+    build: ./Backend/FastApi-Backend
     platform: linux/arm64
     pull_policy: never
+    develop:
+      watch:
+        - action: rebuild
+          path: ./Backend/FastApi-Backend
     network_mode: "service:aws-emulator"
     volumes:
       - "${HOME}/.aws/emulator:/emulator-state:ro"

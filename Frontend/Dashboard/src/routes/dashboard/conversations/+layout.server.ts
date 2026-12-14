@@ -1,7 +1,7 @@
 import { FASTAPI_URL } from '$app/env/private';
 import { auth } from '#lib/auth.js';
 import { error } from '@sveltejs/kit';
-import type { PageServerLoad } from './$types';
+import type { LayoutServerLoad } from './$types';
 
 type DashboardThread = {
 	thread_id: string;
@@ -12,9 +12,9 @@ type DashboardThread = {
 	latest_message_at: string | null;
 };
 
-export const load: PageServerLoad = async ({ request, parent, fetch, setHeaders }) => {
+export const load: LayoutServerLoad = async ({ request, parent, fetch, setHeaders }) => {
 	const { organization } = await parent();
-	const { token } = await auth.api.getToken({ headers: request.headers });
+	const { token } = await auth.api.getToken({ headers: request.headers });// get the jwt token from better auth so that a backend can make a request to fatsapi backend
 	const url = new URL('/dashboard/threads', FASTAPI_URL);
 	url.searchParams.set('organization_id', organization.id);
 
