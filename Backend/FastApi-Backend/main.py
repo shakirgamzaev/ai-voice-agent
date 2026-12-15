@@ -13,9 +13,10 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from redis.asyncio import Redis, RedisCluster
 
 from sqlalchemy import func
-from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel import Session, col, create_engine, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 from models.ApplicationModels.MessagesIn import (
     CustomerUserIn,
     CustomerUserResponse,
@@ -35,6 +36,7 @@ from utils.customer_session import (
 )
 from utils.database import get_session
 from routes.dashboard.dashboard_routes import dashboard_router
+from routes.dashboard.dashbaord_websocket import websocket_router
 from utils.message_response_stream import RedisEntryId, authenticate_message_response_stream_access
 import boto3
 from os import environ
@@ -45,9 +47,9 @@ from urllib.request import Request as URLRequest, urlopen
 sqs = boto3.client("sqs")
 
 
-def check_database_connection(engine: Engine) -> None:
-    with engine.connect() as connection:
-        connection.exec_driver_sql("SELECT 1")
+async def check_database_connection(engine: AsyncEngine) -> None:
+    async with AsyncSession(engine) as session:
+        await session.exec(select(1))
 
 
 #function that calls better auth which lives in dashboard sveltekit server and fetches the jwks public key that is used to verify the incoming jwt tokens
@@ -65,7 +67,6 @@ def fetch_dashboard_jwks() -> PyJWKSet:
 
 
 
-#starts the database connection and Redis connection before the server begins accepting http requests from clients
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     database_url = getenv("DATABASE_URL")
@@ -75,9 +76,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if not redis_url:
         raise RuntimeError("Set REDIS_URL before starting FastAPI.")
 
-    engine = create_engine(database_url, pool_pre_ping=True, connect_args={"connect_timeout": 8})
+    connect_args = {"connect_timeout": 8}
+    engine = create_async_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
+    # Keep the existing HTTP routes working until get_session uses AsyncSession.
+    sync_engine = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
     try:
-        await run_in_threadpool(check_database_connection, engine)
+        await check_database_connection(engine)
         if getenv("REDIS_CLUSTER_MODE", "").lower() == "true":
             client = RedisCluster.from_url(redis_url, ssl=True, decode_responses=True)
         else:
@@ -86,16 +90,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             async with timeout(5):
                 await redis_client.ping()
             app.state.engine = engine
+            app.state.sync_engine = sync_engine
             app.state.redis = redis_client
             app.state.jwk = await run_in_threadpool(fetch_dashboard_jwks)
             yield
     finally:
-        await run_in_threadpool(engine.dispose)
+        await engine.dispose()
+        await run_in_threadpool(sync_engine.dispose)
 
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(dashboard_router)
-
+app.include_router(websocket_router)
 
 # Deliberately checks nothing but the process itself: if this also checked Postgres or Redis,
 # one dependency outage would make the load balancer take every instance out of service.
