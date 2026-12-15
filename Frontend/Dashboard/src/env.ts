@@ -17,5 +17,10 @@ export const variables = defineEnvVars({
 			return value.trim()
 		}
 	},
-	FASTAPI_URL:{}
+	FASTAPI_URL:{},
+
+	FASTAPI_WEBSOCKET_URL: {
+		public: true,
+		static: false
+	},
 });

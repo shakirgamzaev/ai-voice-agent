@@ -7,8 +7,8 @@
     } = $props()
 </script>
 
-<main class="grid grid-cols-1 content-start gap-6 p-4">
+<main class="grid grid-cols-1 content-start gap-6 p-4 max-h-dvh overflow-y-scroll">
     {#each messages as message (message.id)}
-        <ChatBubble isAiGenerated={message.role === "assistant"} text={message.text}></ChatBubble>
+        <ChatBubble isAiGenerated={message.role === "user"} text={message.text}></ChatBubble>
     {/each}
 </main>

@@ -38,7 +38,8 @@ services:
       AWS_CA_BUNDLE: /emulator-state/9297/ca.pem
       AWS_DEFAULT_REGION: us-east-1
       AWS_EC2_METADATA_DISABLED: "true"
-      SQS_QUEUE_ID: "${SQS_QUEUE_ID}"
+      # The local emulator uses a fixed account ID. Match the poller's queue name.
+      SQS_QUEUE_ID: "${SQS_QUEUE_ID:-https://127.0.0.1:9297/000000000000/${SQS_QUEUE_NAME:-mira-test-queue}}"
       DASHBOARD_JWKS_URL: http://host.docker.internal:5173/api/auth/jwks
       DASHBOARD_JWKS_HOST: localhost:5173
       DASHBOARD_JWT_ISSUER: http://localhost:5173

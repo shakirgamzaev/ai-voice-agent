@@ -9,6 +9,7 @@ from jwt import PyJWKSet
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.websockets import WebSocket, WebSocketDisconnect
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from redis.asyncio import Redis, RedisCluster
 
@@ -102,6 +103,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(lifespan=lifespan)
 app.include_router(dashboard_router)
 app.include_router(websocket_router)
+
+
+@app.exception_handler(WebSocketDisconnect)
+async def handle_websocket_disconnect(websocket: WebSocket, exc: WebSocketDisconnect) -> None:
+    # A client can disconnect during authentication, before the endpoint starts.
+    return None
+
 
 # Deliberately checks nothing but the process itself: if this also checked Postgres or Redis,
 # one dependency outage would make the load balancer take every instance out of service.

@@ -5,6 +5,8 @@
     import { authClient } from '#lib/auth-client.ts';
     import { goto } from '$app/navigation';
     import { resolve } from '$app/paths';
+    import {clearJwtToken} from "#lib/utils/requestJwtToken.ts" 
+
 
     let {userName, email}: {userName: string, email: string} = $props()
     
@@ -12,6 +14,7 @@
         try {
             const { error } = await authClient.signOut()
             if (error) {throw error}
+            clearJwtToken()
             await goto(resolve("/auth/sign-in"))
         }
         catch(error) {
