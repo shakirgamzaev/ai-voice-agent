@@ -20,7 +20,7 @@
 			customerUserName={thread.customer_name}
 			dateLastMessage={new Date(thread.latest_message_at ?? thread.created_at)}
 			latestMessageText={thread.latest_message_text ?? 'No messages yet'}
-			conversationStatus="unresolved"
+			conversationStatus={thread.thread_status}
 			isSelected={thread.thread_id === activeThreadId}
 		/>
 	{/each}

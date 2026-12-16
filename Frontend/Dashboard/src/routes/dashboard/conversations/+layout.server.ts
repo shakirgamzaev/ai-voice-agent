@@ -5,6 +5,7 @@ import type { LayoutServerLoad } from './$types';
 
 type DashboardThread = {
 	thread_id: string;
+	thread_status: 'unresolved' | 'resolved' | 'escalated';
 	customer_user_id: string;
 	customer_name: string;
 	created_at: string;

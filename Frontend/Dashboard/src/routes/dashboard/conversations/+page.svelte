@@ -12,6 +12,16 @@
 	let pendingThreadId = $derived(navigating.to?.url.searchParams.get('thread_id'));
 	let selectedThreadId = $derived(pendingThreadId ?? data.threadId);
 
+	type DashboardThread = PageProps["data"]["threads"][number]
+	let incomingThreads = $state<DashboardThread[]>([])
+	let allThreads = $derived(
+		[...incomingThreads, ...data.threads]
+	)
+	type ThreadCreatedEvent = {
+		type: "thread.created";
+		thread: DashboardThread
+	}
+
 	let websocket: WebSocket | undefined
 	let disposed = false;
 
@@ -31,7 +41,14 @@
 		}
 
 		socket.onmessage = (event: MessageEvent<string>) => {
-			console.log("Message from FastApi: ", event.data);
+			if (event.data === "Authentication passed") return;
+
+			const payload = JSON.parse(event.data) as ThreadCreatedEvent
+
+			if (payload.type === "thread.created" &&
+				!allThreads.some(thread => thread.thread_id === payload.thread.thread_id)) {
+				incomingThreads.unshift(payload.thread);
+			}
 		}
 	}
 
@@ -48,7 +65,7 @@
 
 <main class="grid h-full max-h-dvh grid-cols-[minmax(18rem,23.4rem)_2px_1fr]">
 	<div class="max-h-dvh w-full overflow-scroll">
-		<ConversationList threads={data.threads} {selectedThreadId} />
+		<ConversationList threads={allThreads} {selectedThreadId} />
 	</div>
 
 	<div class="bg-[#d5d5d5]"></div>

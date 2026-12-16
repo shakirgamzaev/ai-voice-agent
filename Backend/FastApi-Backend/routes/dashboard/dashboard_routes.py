@@ -35,7 +35,9 @@ async def get_threads(
 
 def _load_threads(session: Session, organization_id: str, operator_id: str) -> list[DashboardThread]:
     statement = text("""
-        SELECT t.id AS thread_id, c.id AS customer_user_id, c.name AS customer_name,
+        SELECT  t.id AS thread_id, 
+                t.thread_status,
+                c.id AS customer_user_id, c.name AS customer_name,
                t.created_at, latest.text AS latest_message_text,
                latest.created_at AS latest_message_at
         FROM public.threads AS t

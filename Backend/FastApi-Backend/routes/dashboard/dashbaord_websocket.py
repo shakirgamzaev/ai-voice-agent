@@ -1,5 +1,5 @@
 from typing import Annotated
-
+from redis.asyncio import Redis, RedisCluster
 from fastapi import APIRouter, Depends, WebSocket
 
 from utils.websocket_routes.verify_ws_dashboard import verify_organization_membership
@@ -14,7 +14,13 @@ async def threads_websocket(
 ) -> None:
     await websocket.send_text("Authentication passed")
     # Close cleanly until the event loop is in place.
-    while True:
-        message = await websocket.receive_text()
-        await websocket.send_text(f"Received: {message}")
+    redis: Redis | RedisCluster = websocket.app.state.redis
+    channel = f"organization:{organization_id}"
+    
+    async with redis.pubsub() as pubsub:
+        await pubsub.subscribe(channel)
+        async for event in pubsub.listen():
+            if event["type"] == "message":
+                print(f"redis pub sub message: {event["data"]} ")
+                await websocket.send_text(event["data"])
     

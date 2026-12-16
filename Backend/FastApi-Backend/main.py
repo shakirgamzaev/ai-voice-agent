@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID
 import json
 from jwt import PyJWKSet
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.websockets import WebSocket, WebSocketDisconnect
@@ -18,6 +18,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel import Session, col, create_engine, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from models.ApplicationModels.dashboard_thread import DashboardThread
+from models.ApplicationModels.event_models.thread_created_event import ThreadCreatedEvent
 from models.ApplicationModels.MessagesIn import (
     CustomerUserIn,
     CustomerUserResponse,
@@ -36,6 +38,7 @@ from utils.customer_session import (
     set_customer_session_cookie,
 )
 from utils.database import get_session
+from utils.publish_event import publish_dashboard_event
 from routes.dashboard.dashboard_routes import dashboard_router
 from routes.dashboard.dashbaord_websocket import websocket_router
 from utils.message_response_stream import RedisEntryId, authenticate_message_response_stream_access
@@ -271,6 +274,7 @@ def create_customer_user(
     body: CustomerUserIn,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     session: Annotated[Session, Depends(get_session)],
 ) -> CustomerUserResponse:
     # Serialize lookups and inserts for the same organization and email until commit.
@@ -286,7 +290,7 @@ def create_customer_user(
     thread = None
     
     
-    
+    # Verify the existing customer's session before reusing their thread.
     if customer is not None:
         token = request.cookies.get(CUSTOMER_SESSION_COOKIE)
         if not token or session.exec(
@@ -307,6 +311,7 @@ def create_customer_user(
         response.status_code = status.HTTP_200_OK
 
     new_token = None
+    thread_event = None
     try:
         if customer is None:
             customer = CustomerUser(**body.model_dump())
@@ -318,6 +323,21 @@ def create_customer_user(
         if thread is None:
             thread = Thread(customer_user_id=customer.id)
             session.add(thread)
+            # Get the database-generated timestamp before commit expires the ORM objects.
+            session.flush()
+            if thread.created_at is None:
+                raise RuntimeError("Missing creation time for new thread")
+            thread_event = ThreadCreatedEvent(
+                thread=DashboardThread(
+                    thread_id=thread.id,
+                    thread_status=thread.thread_status,
+                    customer_user_id=customer.id,
+                    customer_name=customer.name,
+                    created_at=thread.created_at,
+                    latest_message_text=None,
+                    latest_message_at=None,
+                )
+            )
 
         customer_response = CustomerUserResponse(
             id=customer.id,
@@ -335,5 +355,13 @@ def create_customer_user(
 
     if new_token is not None:
         set_customer_session_cookie(request, response, new_token)
+
+    if thread_event is not None:
+        background_tasks.add_task(
+            publish_dashboard_event,
+            request.app.state.redis,
+            customer_response.organization_id,
+            thread_event,
+        )
 
     return customer_response
