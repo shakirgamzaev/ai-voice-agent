@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlmodel import Session, col, select, update
 
 from models.db.customer_session import CUSTOMER_SESSION_TTL, CustomerSession
+from models.db.customer_user import CustomerUser
 from models.db.thread import Thread
 from utils.database import get_session
 
@@ -47,9 +48,10 @@ def require_thread_session(
     request: Request,
     response: Response,
     session: Annotated[Session, Depends(get_session)],
-) -> Iterator[None]:
+) -> Iterator[str]:
     token = request.cookies.get(CUSTOMER_SESSION_COOKIE)
     if not token:
+        print("require_thread_session: Customer failed to supply a session cookie")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Valid customer session required")
 
     valid_session = (
@@ -64,14 +66,17 @@ def require_thread_session(
                 *valid_session,
                 col(Thread.id) == thread_id,
                 col(Thread.customer_user_id) == col(CustomerSession.customer_user_id),
+                col(CustomerUser.id) == col(Thread.customer_user_id),
             )
             .values(expires_at=func.clock_timestamp() + CUSTOMER_SESSION_TTL)
+            .returning(col(CustomerUser.organization_id))
             .execution_options(synchronize_session=False)
         )
-        if renewed.rowcount == 0:
+        organization_id: str | None = renewed.scalar_one_or_none()
+        if organization_id is None:
             if session.exec(select(CustomerSession.id).where(*valid_session)).first() is None:
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Valid customer session required")
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found")
 
         set_customer_session_cookie(request, response, token)
-        yield
+        yield organization_id

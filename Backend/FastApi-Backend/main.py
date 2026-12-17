@@ -1,6 +1,7 @@
 from asyncio import timeout
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
+import logging
 from os import getenv
 from typing import Annotated
 from uuid import UUID
@@ -12,6 +13,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.websockets import WebSocket, WebSocketDisconnect
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from redis.asyncio import Redis, RedisCluster
+from redis.exceptions import RedisClusterException, RedisError
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -20,6 +22,7 @@ from sqlmodel import Session, col, create_engine, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from models.ApplicationModels.dashboard_thread import DashboardThread
 from models.ApplicationModels.event_models.thread_created_event import ThreadCreatedEvent
+from models.ApplicationModels.event_models.message_created_event import MessageCreatedEvent
 from models.ApplicationModels.MessagesIn import (
     CustomerUserIn,
     CustomerUserResponse,
@@ -48,6 +51,7 @@ from urllib.request import Request as URLRequest, urlopen
 
 
 
+logger = logging.getLogger(__name__)
 sqs = boto3.client("sqs")
 
 
@@ -189,11 +193,12 @@ def get_message_history(
 @app.post(
     "/threads/{thread_id}/messages",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_thread_session, scope="function")],
 )
 async def post_message(
     thread_id: UUID,
     message: MessageIn,
+    request: Request,
+    organization_id: Annotated[str, Depends(require_thread_session, scope="function")],
     session: Annotated[Session, Depends(get_session)],
 ) -> MessageAccepted:
     #save the user posted message in the messages table
@@ -205,6 +210,15 @@ async def post_message(
     )
     session.add(user_message)
     try:
+        # Capture PostgreSQL's timestamp before commit expires the ORM object.
+        await run_in_threadpool(session.flush)
+        if user_message.created_at is None:
+            raise RuntimeError("Missing creation time for new message")
+        message_created_event = MessageCreatedEvent(
+            thread_id=thread_id,
+            created_at=user_message.created_at,
+            message=HistoryMessage.model_validate(user_message, from_attributes=True),
+        )
         await run_in_threadpool(session.commit)
     except IntegrityError as error:
         if isinstance(error.orig, UniqueViolation):
@@ -216,6 +230,14 @@ async def post_message(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Could not confirm the message was saved"
         ) from error
+
+    # A failed live notification should not prevent the agent job from reaching SQS.
+    redis: Redis | RedisCluster = request.app.state.redis
+    try:
+        async with timeout(2):
+            await publish_dashboard_event(redis, organization_id, message_created_event)
+    except (RedisError, RedisClusterException, TimeoutError):
+        logger.exception("Could not publish message.created for message %s", message.message_id)
 
     #add the message into the SQS queue and send the 202 accepted message with message_id 
     await run_in_threadpool(
