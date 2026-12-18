@@ -42,6 +42,7 @@ from utils.customer_session import (
 )
 from utils.database import get_session
 from utils.publish_event import publish_dashboard_event
+from routes.agent.agent_routes import agent_route
 from routes.dashboard.dashboard_routes import dashboard_router
 from routes.dashboard.dashbaord_websocket import websocket_router
 from utils.message_response_stream import RedisEntryId, authenticate_message_response_stream_access
@@ -110,6 +111,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(lifespan=lifespan)
 app.include_router(dashboard_router)
 app.include_router(websocket_router)
+# Enable only where the internal routes are isolated from public traffic.
+if getenv("ENABLE_AGENT_ROUTES") == "true":
+    app.include_router(agent_route)
 
 
 @app.exception_handler(WebSocketDisconnect)

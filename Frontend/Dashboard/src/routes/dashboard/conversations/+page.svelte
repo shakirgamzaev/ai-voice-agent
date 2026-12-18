@@ -14,6 +14,7 @@
 
 	let incomingThreads = $state<DashboardThread[]>([]);
 	let incomingMessages = $state<Record<string, IncomingMessage[]>>({});
+	let incomingStatuses = $state<Record<string, DashboardThread['thread_status']>>({});
 
 	let allThreads = $derived.by(() => {
 		//extract the ids of threads received from initial http load, NOT the websocket
@@ -24,6 +25,11 @@
 
 		//combine both, http and websocket threads, deduplicated into a single array
 		const threads = [...newThreads, ...data.threads].map((thread) => {
+			const status = incomingStatuses[thread.thread_id];
+			if (status && thread.thread_status !== 'resolved') {
+				thread = { ...thread, thread_status: status };
+			}
+
 			let latestAt = thread.latest_message_at ? Date.parse(thread.latest_message_at) : -Infinity;
 			let latest: IncomingMessage | undefined;
 			
@@ -74,7 +80,7 @@
 		};
 
 		socket.onmessage = (event: MessageEvent<string>) => {
-			handleSocketMessage(event, { allThreads, incomingThreads, incomingMessages });
+			handleSocketMessage(event, { allThreads, incomingThreads, incomingMessages, incomingStatuses });
 		};
 	}
 

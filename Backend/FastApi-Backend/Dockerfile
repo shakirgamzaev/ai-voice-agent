@@ -24,6 +24,7 @@ COPY --from=dependencies /app/.venv ./.venv
 COPY main.py alembic.ini ./
 COPY models/ ./models/
 COPY routes/ ./routes/
+COPY services/ ./services/
 COPY utils/ ./utils/
 COPY alembic/ ./alembic/
 
