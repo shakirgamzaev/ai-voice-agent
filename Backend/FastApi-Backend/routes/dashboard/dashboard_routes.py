@@ -1,17 +1,19 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import Nullable, text
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from models.ApplicationModels.MessagesIn import HistoryMessage
 from models.ApplicationModels.dashboard_thread import DashboardThread
 from models.db.customer_user import CustomerUser, member_table
 from models.db.message import Message
 from models.db.thread import Thread
+from services.thread_service import escalate_thread, resolve_thread
 from utils.database import get_session
 from utils.jwt_authentication import verify_jwt_token
 
@@ -111,3 +113,41 @@ async def getMessagesForThread(
 
     response.headers["Cache-Control"] = "private, no-store"
     return await run_in_threadpool(fetch_messages)
+
+
+@dashboard_router.post("/threads/{thread_id}/escalate")
+async def escalate_conversation(
+    thread_id: UUID, request: Request, operator_id: Annotated[str, Depends(verify_jwt_token)]
+):
+    return await _change_status(request, thread_id, operator_id, "escalated")
+
+
+@dashboard_router.post("/threads/{thread_id}/resolve")
+async def resolve_conversation(
+    thread_id: UUID, request: Request, operator_id: Annotated[str, Depends(verify_jwt_token)]
+):
+    return await _change_status(request, thread_id, operator_id, "resolved")
+
+
+async def _change_status(
+    request: Request, thread_id: UUID, operator_id: str, target: Literal["escalated", "resolved"]
+):
+    transition = escalate_thread if target == "escalated" else resolve_thread
+    async with AsyncSession(request.app.state.engine) as session:
+        updated = await transition(session, thread_id, request.app.state.redis, operator_id=operator_id)
+        if updated is not None:
+            return {"thread_id": thread_id, "thread_status": updated.thread_status}
+
+        # Another operator may already have changed the status. Return the authorized snapshot.
+        statement = (
+            select(Thread.thread_status)
+            .join(CustomerUser, col(CustomerUser.id) == col(Thread.customer_user_id))
+            .join(member_table, member_table.c.organizationId == col(CustomerUser.organization_id))
+            .where(col(Thread.id) == thread_id, member_table.c.userId == operator_id)
+        )
+        current = (await session.exec(statement)).first()
+        if current is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Thread not found")
+        if current == "unresolved":
+            raise HTTPException(status.HTTP_409_CONFLICT, "Escalate this thread before resolving it")
+        return {"thread_id": thread_id, "thread_status": current}

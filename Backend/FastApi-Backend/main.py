@@ -9,6 +9,7 @@ import json
 from jwt import PyJWKSet
 from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.websockets import WebSocket, WebSocketDisconnect
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
@@ -109,6 +110,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(lifespan=lifespan)
+if dashboard_origin := getenv("DASHBOARD_JWT_ISSUER"):
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[dashboard_origin],
+        allow_methods=["POST"],
+        allow_headers=["Authorization"],
+    )
 app.include_router(dashboard_router)
 app.include_router(websocket_router)
 # Enable only where the internal routes are isolated from public traffic.

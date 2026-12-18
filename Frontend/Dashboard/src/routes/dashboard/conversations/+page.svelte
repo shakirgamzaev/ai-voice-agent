@@ -49,6 +49,12 @@
 		return threads.sort((a, b) => activity(b) - activity(a));
 	});
 
+	let activeThread = $derived(allThreads.find((thread) => thread.thread_id === data.threadId));
+
+	function applyStatus(threadId: string, status: DashboardThread['thread_status']) {
+		if (incomingStatuses[threadId] !== 'resolved') incomingStatuses[threadId] = status;
+	}
+
 	let allMessages = $derived.by(() => {
 		if (!data.threadId) return [];
 
@@ -100,7 +106,11 @@
 	</div>
 
 	<div class="bg-[#d5d5d5]"></div>
-	<div>
-		<ConversationThread messages={allMessages} />
+	<div class="min-h-0 min-w-0">
+		<ConversationThread
+			thread={activeThread}
+			messages={allMessages}
+			onStatusChange={applyStatus}
+		/>
 	</div>
 </main>
